@@ -6,7 +6,7 @@ import websocket
 
 D = Path(__file__).parent
 OUT = Path("out")
-PAUSE = (60, 80)      # seconds between pages (slow on purpose)
+PAUSE = (30, 45)      # seconds between pages (slow on purpose)
 MINUTES = 45          # work time per run
 PORT = 9333
 
@@ -59,12 +59,17 @@ def main():
 
     job = load("f.bin", {})
     st = load("h.bin", {"done": [], "next": 0, "fails": 0, "n": 0, "log": []})
+    if st.get("v") != 2:                 # new rules: start clean once
+        st.update(v=2, next=0, fails=0)
     if time.time() < st["next"]:
         return
     done = set(st["done"])
     miss = st.setdefault("miss", {})     # pages that loaded without the wanted section (max 3 tries each)
+    skip = st.setdefault("skip", [])     # pages that ask for a manual check: listed, never retried
+    gone = set(skip)
     key = lambda x: "_".join(map(str, x))
-    todo = [x for x in job.get("items", []) if key(x) not in done and miss.get(key(x), 0) < 3]
+    todo = [x for x in job.get("items", []) if key(x) not in done and key(x) not in gone and miss.get(key(x), 0) < 3]
+    todo.reverse()
     todo.sort(key=lambda x: miss.get(key(x), 0))
     if not todo:
         return
@@ -86,7 +91,7 @@ def main():
     tab = Tab()
     buf = io.BytesIO()
     z = zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED)
-    t0, got, bad, blocked, missed = time.time(), 0, 0, False, []
+    t0, got, bad, run, blocked, missed = time.time(), 0, 0, 0, False, []
     for it in todo:
         if time.time() - t0 > MINUTES * 60:
             break
@@ -94,13 +99,13 @@ def main():
         good = False
         try:
             tab.call("Page.navigate", url=job["u"].format(*it))
-            good = tab.wait(ok, 60)
+            good = tab.wait(ok, 40)
             if not good and job["wait"] in (tab.js("document.body ? document.body.innerText.slice(0,400) : ''") or ""):
-                good = tab.wait(ok, 120)
+                good = tab.wait(ok, 45) or "skip"
             elif not good:
                 good = None                      # loaded without the wanted section: retried later,
             last = good is None and miss.get(k, 0) >= 2   # and kept marked «_x» on its third visit
-            if good or last:
+            if good is True or last:
                 time.sleep(1.5)
                 tab.js("document.querySelectorAll('details').forEach(d=>d.open=true); 1")
                 tab.js("window.scrollTo(0,document.body.scrollHeight); 1")
@@ -114,7 +119,7 @@ def main():
                 if len(pdf) > 20000:
                     z.writestr(k + ("_x" if last else "") + ".pdf", pdf)
                     st["done"].append(k)
-                    got, bad, good = got + 1, 0, True
+                    got, bad, run, good = got + 1, 0, 0, True
                 else:
                     good = False
         except Exception:
@@ -123,9 +128,15 @@ def main():
                 tab = Tab()
             except Exception:
                 pass
-        if good is None:                         # the page did load: not a sign of being stopped
+        if good == "skip":                       # set aside; many in a row means stopped
+            skip.append(k)
+            run += 1
+            if run >= 15:
+                blocked = True
+                break
+        elif good is None:                       # the page did load: not a sign of being stopped
             missed.append(k)
-            bad = 0
+            bad = run = 0
         elif not good:
             bad += 1
             if bad >= 3:
@@ -144,7 +155,7 @@ def main():
         (OUT / f"q{st['n']:04d}.bin").write_bytes(f.encrypt(buf.getvalue()))
     st["fails"] = st["fails"] + 1 if blocked else 0
     st["next"] = time.time() + (st["fails"] + 1) * 3600 - 300 if blocked else 0
-    note = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()) + f" +{got}, left {len(todo) - got}"
+    note = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()) + f" +{got}, left {len(todo) - got}, set aside {len(skip)}"
     if blocked:
         note += f" | stop: wait {st['fails'] + 1} h"
     st["log"] = (st["log"] + [note])[-2000:]
