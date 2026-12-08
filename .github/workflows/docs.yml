@@ -1,0 +1,43 @@
+name: docs
+
+on:
+  schedule:
+    - cron: "22 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: docs
+  cancel-in-progress: false
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -q "cryptography>=44" "websocket-client>=1.8"
+      - name: run
+        env:
+          CFG: ${{ secrets.CFG }}
+        run: xvfb-run -a python data/run3.py
+      - name: up
+        if: success() && hashFiles('out/*') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1 > /dev/null 2>&1 || gh release create v1 --title v1 --notes "-" > /dev/null
+          gh release upload v1 out/* > /dev/null
+      - name: save
+        if: success()
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data
+          git commit -q -m "update" || true
+          git pull -q --rebase && git push -q
