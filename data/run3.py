@@ -6,7 +6,7 @@ import websocket
 
 D = Path(__file__).parent
 OUT = Path("out")
-PAUSE = (31, 40)      # seconds between pages (slow on purpose)
+PAUSE = (60, 80)      # seconds between pages (slow on purpose)
 MINUTES = 45          # work time per run
 PORT = 9333
 
